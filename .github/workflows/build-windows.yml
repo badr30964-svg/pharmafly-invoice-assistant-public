@@ -162,6 +162,9 @@ jobs:
       # his minting tool: no key inside, but it is his, so it never travels with
       # the application package and never goes in the release
       - name: Build the issuer he runs (never on a pharmacy PC)
+        # this public copy carries no issuer tooling: it is the owner's, and the
+        # step skips rather than failing the build
+        if: hashFiles('tools/licence_issue.py') != ''
         shell: pwsh
         run: |
           python -m PyInstaller --noconfirm --clean packaging/licence_issuer.spec
@@ -215,7 +218,7 @@ jobs:
           retention-days: 90
 
       - name: Upload the issuer on its own
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && hashFiles('tools/licence_issue.py') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: PharmaFlyLicenceIssue
@@ -276,6 +279,10 @@ jobs:
   # job builds is never uploaded, never packaged and never released; only the
   # screenshot is kept, as evidence.
   licensed:
+    # proves the exe OPENS with a licence, using a throwaway key minted in the
+    # job. That needs the owner's issuer tool, which this public copy does not
+    # carry, so the job skips here and runs in the private repository's CI.
+    if: hashFiles('tools/licence_issue.py') != ''
     needs: tests
     runs-on: windows-2022
     timeout-minutes: 40

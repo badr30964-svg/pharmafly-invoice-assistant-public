@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets and local config - never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets*.json
+config/config.json
+config/config.local.json
+
+# Runtime output, logs, local databases
+logs/*
+!logs/.gitkeep
+data/runtime/
+data/processed/
+data/outbox/
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Real invoice captures, screenshots made from them, debug dumps
+data/samples/*.jpg
+data/samples/*.jpeg
+data/samples/*.png
+data/samples/*.pdf
+!data/samples/README.md
+screenshots/
+debug/
+*.traineddata
+
+# Packaging (Windows exe build inputs and outputs)
+dist/
+build/
+tesseract/
+tessdata/
+tess-setup.exe
+*.zip
+*.exe
+selftest.log
+crash.log

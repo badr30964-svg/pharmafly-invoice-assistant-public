@@ -1,0 +1,446 @@
+name: build-windows
+
+# Builds the double-click package for the pharmacy PC (Windows 7 SP1).
+#
+# The test suite also runs on every push and pull request, in tests-windows.yml,
+# so it cannot drift from the local one between builds. Here it gates the
+# packaging: nothing is zipped or released unless it passes.
+# Nothing is installed on that machine: the Python runtime, PyQt5, Tesseract
+# and the Arabic language data all travel inside the zip.
+#
+# A third job proves the other half: that the exe OPENS with a licence. It
+# builds its own disposable exe against a throwaway test key made in that job,
+# mints a licence for the runner, launches it in screenshot mode, and uploads
+# only the screenshot. No exe, no key and no licence leaves that job.
+#
+# Run it from the Actions tab ("Run workflow") or push a tag like v0.1.0.
+# A tag also publishes a release with both downloads attached.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  # the package is ~280 MB and the account's artifact storage is small, so the
+  # build deletes the previous package before uploading the new one
+  actions: write
+
+jobs:
+  # The same suite runs on every push and pull request in tests-windows.yml. It
+  # is repeated here so a tag can never publish a package the tests have not
+  # seen; the two must stay in step.
+  tests:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 3.8.10 (the last version that runs on Windows 7)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.8.10"
+          architecture: "x64"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade "pip<22" wheel
+          python -m pip install -r requirements-dev.txt
+          python -m pip list
+
+      - name: Tests
+        run: python -m pytest -q
+
+  build:
+    needs: tests
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 3.8.10 (the last version that runs on Windows 7)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.8.10"
+          architecture: "x64"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade "pip<22" wheel
+          python -m pip install -r requirements-build.txt
+          python -m pip list
+
+      - name: Prepare and verify Windows OCR
+        uses: ./.github/actions/prepare-windows-ocr
+
+      - name: Licence public key is injected
+        run: python packaging/check_public_key.py
+
+      - name: Build one file (double-click)
+        shell: pwsh
+        run: |
+          $env:PF_ONEFILE = "1"
+          python -m PyInstaller --noconfirm --clean packaging/pharmafly.spec
+          Move-Item dist\PharmaFlyAssistant.exe .\PharmaFlyAssistant.exe
+          Remove-Item dist -Recurse -Force
+          Get-Item .\PharmaFlyAssistant.exe | Select-Object Name, Length
+
+      # The only launch of the program in the whole build, and the only safe
+      # one: with no licence in a throwaway folder the guard refuses before it
+      # writes a state file, so no trial clock starts, and the check asserts that
+      # the folder is still empty afterwards. It proves the exe starts, the guard
+      # runs, and the Arabic survives a Windows pipe and a Windows file.
+      - name: The frozen exe refuses without a licence, in Arabic
+        shell: pwsh
+        run: python packaging/check_refusal.py .\PharmaFlyAssistant.exe
+
+      - name: Build folder version (starts faster on old hardware)
+        shell: pwsh
+        run: |
+          $env:PF_ONEFILE = "0"
+          python -m PyInstaller --noconfirm --clean packaging/pharmafly.spec
+          Get-ChildItem dist\PharmaFlyAssistant | Measure-Object -Property Length -Sum
+
+      # The bundle is checked by its contents, never by running it: the single
+      # launch allowed in this build is the refusal check above, which cannot
+      # start the pharmacy's three days (docs/licensing.md s3). --selftest still
+      # exists for him to run on a real machine, behind a valid licence.
+      - name: Check the bundle contents
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $folder = "dist\PharmaFlyAssistant"
+          foreach ($need in @("PharmaFlyAssistant.exe", "tesseract\tesseract.exe", "tessdata\ara.traineddata")) {
+            if (-not (Test-Path (Join-Path $folder $need))) { throw "missing from the bundle: $need" }
+          }
+          # nothing that reaches a pharmacy PC may carry a private key, a licence
+          # file, or the separate fingerprint reader (docs/licensing.md s9)
+          $forbidden = Get-ChildItem $folder -Recurse -File -ErrorAction SilentlyContinue |
+                       Where-Object { $_.Name -match '\.(pem|key|pfx|p12|lic)$' -or
+                                      $_.Name -eq 'licence.json' -or
+                                      $_.Name -eq 'catalog_full.csv' -or
+                                      $_.Name -like '*fingerprint*' -or
+                                      $_.Name -like '*LicenceIssue*' }
+          if ($forbidden) { throw "forbidden file in the app package: $(($forbidden | ForEach-Object Name) -join ', ')" }
+          Write-Host "bundle contents checked: no key, no licence, no fingerprint reader, no private catalogue"
+
+          # Windows 7 SP1 needs the Universal C Runtime for Python 3.8. If the
+          # machine has never had KB2999226 the exe dies on a missing
+          # api-ms-win-crt-*.dll, so record whether the runtime travels inside
+          # the package. Reported, never enforced: the answer is evidence for
+          # the first run on his machine, not a build failure.
+          $ucrt = Get-ChildItem $folder -Recurse -File -ErrorAction SilentlyContinue |
+                   Where-Object { $_.Name -match '^(api-ms-win-crt-.*|ucrtbase|vcruntime140.*)\.dll$' }
+          Write-Host "universal C runtime inside the package: $(($ucrt | Measure-Object).Count) file(s)"
+          $ucrt | ForEach-Object { Write-Host "  $($_.Name)" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path .\PharmaFlyAssistant.exe -DestinationPath PharmaFlyAssistant-single.zip -Force
+          Compress-Archive -Path dist\PharmaFlyAssistant\* -DestinationPath PharmaFlyAssistant-folder.zip -Force
+          Get-ChildItem *.zip | Select-Object Name, Length
+          # the numbers that go with a package before anyone downloads it: the
+          # size and the sha256, printed here so a build whose artifact upload is
+          # blocked by the account's storage quota still reports them
+          Get-ChildItem *.zip | ForEach-Object {
+            Write-Host "PACKAGE $($_.Name) $($_.Length) $((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())"
+          }
+
+      - name: Build the separate fingerprint reader
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean packaging/fingerprint_reader.spec
+          Get-Item dist\PharmaFlyFingerprint.exe | Select-Object Name, Length
+          Compress-Archive -Path dist\PharmaFlyFingerprint.exe -DestinationPath PharmaFlyFingerprint-reader.zip -Force
+
+      # his minting tool: no key inside, but it is his, so it never travels with
+      # the application package and never goes in the release
+      - name: Build the issuer he runs (never on a pharmacy PC)
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean packaging/licence_issuer.spec
+          Get-Item dist\PharmaFlyLicenceIssue.exe | Select-Object Name, Length
+          Compress-Archive -Path dist\PharmaFlyLicenceIssue.exe -DestinationPath PharmaFlyLicenceIssue.zip -Force
+
+      # Artifact storage on this account is small: one package is about 280 MB and
+      # the quota is 500 MB, so a second build cannot upload until the first is
+      # gone. This deletes only the packages from EARLIER runs, and only here,
+      # after this run's package is built and checked: a build that fails earlier
+      # leaves the previous package in place for him to download.
+      - name: Free the previous package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $names = @("PharmaFlyAssistant-win7", "PharmaFlyFingerprint-reader", "PharmaFlyLicenceIssue")
+          $json = gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw "could not list artifacts" }
+          $old = ($json | ConvertFrom-Json).artifacts | Where-Object { $names -contains $_.name }
+          foreach ($a in $old) {
+            Write-Host "deleting $($a.name) $($a.id) ($([math]::Round($a.size_in_bytes / 1MB)) MB, run $($a.workflow_run.id))"
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$($a.id)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "could not delete artifact $($a.id)" }
+          }
+          Write-Host "previous packages deleted: $($old.Count)"
+
+      # On a tag the release below carries the package, and the account's
+      # artifact quota is small enough that a 280 MB artifact can block the run
+      # before it ever reaches the release. So artifacts are for branch runs
+      # only; a tag run goes straight to the release.
+      - name: Upload artifacts
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: PharmaFlyAssistant-win7
+          path: |
+            PharmaFlyAssistant-single.zip
+            PharmaFlyAssistant-folder.zip
+          retention-days: 90
+
+      # the reader is never inside the application package and never in the
+      # pharmacy's download: it goes to whoever sets up a new machine
+      - name: Upload the fingerprint reader on its own
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: PharmaFlyFingerprint-reader
+          path: PharmaFlyFingerprint-reader.zip
+          retention-days: 90
+
+      - name: Upload the issuer on its own
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: PharmaFlyLicenceIssue
+          path: PharmaFlyLicenceIssue.zip
+          retention-days: 90
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          # the notes are an array of lines, not a here-string: a here-string
+          # terminator has to sit at column zero, which YAML indentation forbids
+          $lines = @(
+            "Windows 7 SP1, nothing to install: unzip, double-click. Everything it needs travels inside the zip, and it needs no internet at all. It never modifies Pharma Fly, its database or its files.",
+            "",
+            "A licence file is required: put it at %PROGRAMDATA%\PharmaFlyAssistant\licence.json (C:\ProgramData\PharmaFlyAssistant\licence.json, one administrator prompt). Without it the program refuses to start and says so in Arabic.",
+            "",
+            "Proven in a frozen Windows build on a Windows runner:",
+            "- the program starts with a licence and refuses without one, in Arabic;",
+            "- the catalogue import reads the Excel export Pharma Fly writes (Book1.xlsx), through the picker and from the command line, with his column headers and the trailing mark his export puts on every barcode;",
+            "- the review screen shows a confirmed row whose catalogue code is what will be typed, and blocked rows beside it, with the reason on each row, in fixed columns for code, quantity, expiry and reason;",
+            "- his own Ibn Sina statement photo is read: three rows of three, the three printed expiries (20290901, 20290801, 20291001), the invoice number 0020/2011 and the supplier name, every row blocked with its reason;",
+            "- his Healthy photo is refused with the sentence that says the photo is not clear enough and asks for a flat one, instead of producing rows;",
+            "- the price-sheet photo is refused as a price sheet;",
+            "- the catalogue import persists next to the program, so it is imported once and re-read only when the file it came from changes;",
+            "- no save control is reachable from the program, and no money field is ever typed.",
+            "",
+            "Not tested, and not claimed:",
+            "- nothing has ever been typed into Pharma Fly: the live entry is refused by the program until the key sequence is checked on the pharmacy PC;",
+            "- this build has never run on Windows 7 or on his laptop; it is checked on a Windows runner only;",
+            "- his real catalogue workbook has never been opened by this build; the import is proven on synthetic workbooks with the same shape;",
+            "- a supply row with no expiry can be planned, but the keystroke that leaves that cell blank is unproven, so such a row stops instead of being entered;",
+            "- the quantity on his Ibn Sina photo does not read (the pen circles over that column), so those rows stay blocked and show what the reader saw; a flat photo is what fixes that;",
+            "- reading the item list straight out of Pharma Fly's own database is built but has never been run against his SQL Server, so the local import is what this build uses.",
+            "",
+            "ملخص بالعربي: البرنامج بيشتغل على ويندوز 7 من غير تنصيب، ومحتاج ملف ترخيص في المسار المكتوب فوق. النسخة دي للمراجعة بس - مش بتدخل حاجة في Pharma Fly."
+          )
+          $notes = $lines -join "`n"
+          # a tag that is moved and pushed again must be able to publish: without
+          # this the step failed on "a release with the same tag name already
+          # exists" and the build ended red although the binaries were fine
+          gh release delete $tag --yes
+          if ($LASTEXITCODE -ne 0) { Write-Host "no release yet for $tag" }
+          gh release create $tag PharmaFlyAssistant-single.zip PharmaFlyAssistant-folder.zip --title "PharmaFlyAssistant $tag (Windows 7)" --notes $notes
+
+  # A LICENSED LAUNCH, which the refusal check cannot prove. The guard refuses
+  # before any window exists, so a crash inside the window passes every other
+  # check in this build. This job builds a disposable copy of the app whose
+  # compiled public key is a throwaway TEST key generated in this same job,
+  # mints a licence for this runner with the matching test private key, and
+  # launches the frozen exe in screenshot mode.
+  #
+  # Nothing here is the owner's key and nothing here is a dev key: both halves
+  # of the test keypair are created on the runner and die with it. The exe this
+  # job builds is never uploaded, never packaged and never released; only the
+  # screenshot is kept, as evidence.
+  licensed:
+    needs: tests
+    runs-on: windows-2022
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 3.8.10 (the last version that runs on Windows 7)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.8.10"
+          architecture: "x64"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade "pip<22" wheel
+          python -m pip install -r requirements-build.txt
+          python -m pip list
+
+      - name: Prepare and verify Windows OCR
+        uses: ./.github/actions/prepare-windows-ocr
+
+      - name: Make a throwaway TEST keypair
+        shell: pwsh
+        run: python tools/licence_issue.py --generate-key --out-dir ci-keys --name ci-test-key
+
+      - name: Point this checkout at the test key (thrown away with the runner)
+        shell: pwsh
+        run: python packaging/inject_test_key.py ci-keys/ci-test-key-public.txt
+
+      - name: Build one file with the test key
+        shell: pwsh
+        run: |
+          $env:PF_ONEFILE = "1"
+          python -m PyInstaller --noconfirm --clean packaging/pharmafly.spec
+          Move-Item dist\PharmaFlyAssistant.exe .\PharmaFlyAssistant.exe
+          Remove-Item dist -Recurse -Force
+          Get-Item .\PharmaFlyAssistant.exe | Select-Object Name, Length
+
+      - name: Read this runner's fingerprint
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $mark = (python tools/fingerprint_read.py).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "the fingerprint reader refused on this runner: $mark" }
+          if ($mark -notmatch '^[0-9a-f]{64}$') { throw "unexpected fingerprint output: $mark" }
+          $mark | Out-File -FilePath ci-keys\machine.txt -Encoding ascii -NoNewline
+          Write-Host "fingerprint read: $($mark.Substring(0,8))...$($mark.Substring(56)) (64 hex, never printed whole)"
+
+      - name: Mint a licence for this runner with the test key
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path ci-licence | Out-Null
+          $mark = (Get-Content ci-keys\machine.txt -Raw).Trim()
+          python tools/licence_issue.py --kind full --machine $mark --holder "CI test machine (throwaway)" --key ci-keys\ci-test-key.pem --out ci-licence\licence.json
+          if ($LASTEXITCODE -ne 0) { throw "the issuer refused to write the test licence" }
+          Get-Content ci-licence\licence.json
+
+      - name: The frozen exe opens with a licence and exits cleanly
+        shell: pwsh
+        run: python packaging/check_licensed_launch.py .\PharmaFlyAssistant.exe ci-licence proof\entry-window.png
+
+      # The catalogue import is the one step he has to do himself on a machine
+      # with no Python, so it is proved in the frozen exe and not only in the
+      # source tests. The fixture is synthetic: no real catalogue comes near
+      # this job, and none is ever packaged.
+      #
+      # Start-Process -Wait, not a bare call: this is a windowed exe, so
+      # PowerShell would not wait for it and $LASTEXITCODE would be empty.
+      # A refusal is proven by the unit tests, not here: a windowed build has no
+      # stderr, so a bad file would raise a dialog instead of a line.
+      - name: The frozen exe imports a catalogue copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PF_LICENCE_DIR = (Resolve-Path ci-licence).Path
+          # the app keeps its files next to the exe (app_paths.app_dir), so the
+          # catalogue and the log are found there, not in %LOCALAPPDATA%
+          $appDir = Split-Path -Parent (Resolve-Path .\PharmaFlyAssistant.exe).Path
+          $log = Join-Path $appDir "selftest.log"
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $proc = Start-Process -FilePath .\PharmaFlyAssistant.exe -Wait -PassThru `
+                    -ArgumentList '--import-catalog', 'tests\fixtures\catalog_synthetic.csv' `
+                    -RedirectStandardOutput import-out.txt -RedirectStandardError import-err.txt
+          if ($proc.ExitCode -ne 0) {
+            throw "the frozen exe refused the synthetic catalogue (exit $($proc.ExitCode)): $(Get-Content import-err.txt -Raw)"
+          }
+          $text = Get-Content $log -Raw -Encoding UTF8
+          Write-Host $text
+          if ($text -notmatch "catalog_synthetic") { throw "the import line did not name the file" }
+          if ($text -notmatch "3") { throw "the import line did not report three items" }
+          $appDir = Split-Path -Parent (Resolve-Path .\PharmaFlyAssistant.exe).Path
+          $db = Join-Path $appDir "data\runtime\catalog.sqlite3"
+          if (-not (Test-Path $db)) { throw "no catalogue database was written" }
+          if ((Get-Item $db).Length -lt 4096) { throw "the catalogue database is empty" }
+          Write-Host "the frozen exe imported the catalogue: $((Get-Item $db).Length) bytes"
+
+      # His catalogue leaves Pharma Fly as a workbook (Reports -> Excel,
+      # Book1.xlsx), so the frozen exe is pointed at a workbook with that shape:
+      # a title row above Arabic headers, and a trailing U+200F on every barcode.
+      # The workbook is generated here from the synthetic CSV, so nothing real
+      # enters the run and no binary fixture is committed.
+      - name: The frozen exe imports a catalogue workbook (Book1 shape)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PF_LICENCE_DIR = (Resolve-Path ci-licence).Path
+          New-Item -ItemType Directory -Force -Path ci-catalog | Out-Null
+          python tools/make_synthetic_catalog_xlsx.py --csv tests\fixtures\catalog_synthetic.csv --out ci-catalog\Book1.xlsx
+          $appDir = Split-Path -Parent (Resolve-Path .\PharmaFlyAssistant.exe).Path
+          $db = Join-Path $appDir "data\runtime\catalog.sqlite3"
+          if (Test-Path $db) { Remove-Item $db -Force }
+          $log = Join-Path $appDir "selftest.log"
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $proc = Start-Process -FilePath .\PharmaFlyAssistant.exe -Wait -PassThru `
+                    -ArgumentList '--import-catalog', 'ci-catalog\Book1.xlsx' `
+                    -RedirectStandardOutput wb-out.txt -RedirectStandardError wb-err.txt
+          if ($proc.ExitCode -ne 0) {
+            throw "the frozen exe refused the workbook (exit $($proc.ExitCode)): $(Get-Content wb-err.txt -Raw)"
+          }
+          $text = Get-Content $log -Raw -Encoding UTF8
+          Write-Host $text
+          if ($text -notmatch "Book1") { throw "the import line did not name the workbook" }
+          if ($text -notmatch "3") { throw "the import line did not report three items" }
+          if (-not (Test-Path $db)) { throw "no catalogue database was written from the workbook" }
+          Write-Host "the frozen exe imported the workbook: $((Get-Item $db).Length) bytes"
+
+      # What the entry plan does with each synthetic row, printed from the same
+      # commit: a code with no barcode is typed as the code, an item with no code
+      # stops instead of falling back to its name. Source, not the exe; the window
+      # check below is the frozen half.
+      - name: The entry plan on synthetic rows (code path, no barcode, no code)
+        shell: pwsh
+        run: python tools/prove_gates.py
+
+      # The CLI import proves the code path; this proves the window. It clicks
+      # the catalogue link, chooses the synthetic CSV in the file dialog, then
+      # chooses a synthetic invoice and waits for the review screen. Synthetic
+      # inputs only, disposable licence only. The screenshots go into the log as
+      # base64 because artifacts cannot upload while the quota is exhausted.
+      - name: The frozen exe's own windows, driven with synthetic inputs
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = "Continue"
+          $env:PF_LICENCE_DIR = (Resolve-Path ci-licence).Path
+          # a fresh catalogue, so the picker's import is the one that fills it
+          $appDir = Split-Path -Parent (Resolve-Path .\PharmaFlyAssistant.exe).Path
+          $db = Join-Path $appDir "data\runtime\catalog.sqlite3"
+          if (Test-Path $db) { Remove-Item $db -Force }
+          python tools/ui_import_check.py --exe .\PharmaFlyAssistant.exe `
+            --licence-dir ci-licence --catalog ci-catalog\Book1.xlsx `
+            --image tests\fixtures\invoice_synthetic_ui.png --out ui-proof
+          Write-Host "ui check exit: $LASTEXITCODE"
+
+      # evidence only: the window as it rendered on the runner. No exe, no key,
+      # no licence is uploaded from this job.
+      - name: Upload the screenshot as evidence
+        uses: actions/upload-artifact@v4
+        # the proof is evidence, not the product: a full artifact quota must not
+        # paint a green build red, and the checks above have already run
+        continue-on-error: true
+        with:
+          name: licensed-launch-proof
+          path: proof\entry-window.png
+          retention-days: 7

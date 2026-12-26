@@ -1,0 +1,30 @@
+# Target machine: Windows 7, very old CPU.
+# Python 3.8 is the ceiling there: 3.9 and later do not run on Windows 7.
+# Every pin below is chosen so `pip install -r requirements.txt` works on
+# CPython 3.8 with pip 20.3+, and still works on newer machines.
+
+# --- Core (required) -------------------------------------------------
+# numpy 1.24 is the last line that installs on 3.8; 2.x needs 3.9+
+numpy>=1.21,<1.25 ; python_version < "3.9"
+numpy>=1.24,<3    ; python_version >= "3.9"
+opencv-python-headless>=4.5,<5
+Pillow>=9.5,<11   ; python_version < "3.9"
+Pillow>=10,<12    ; python_version >= "3.9"
+pytesseract>=0.3.10,<0.4
+python-dateutil>=2.8,<3
+
+# --- Optional: better Arabic OCR, NOT for the Windows 7 machine -------
+# PaddleOCR needs a CPU with AVX and a modern wheel; on the pharmacy PC it is
+# either very slow or refuses to start. Keep it commented here and treat it as
+# an explicit option for a faster machine, never the default.
+# paddlepaddle==2.6.2
+# paddleocr==2.9.1
+
+# --- Optional: review interface --------------------------------------
+# PySide6 needs Python 3.9+ and Windows 10+, so it is never installed on the
+# Windows 7 machine. PyQt5 5.15 is the review UI there.
+PySide6>=6.6,<7 ; python_version >= "3.9" and sys_platform != "win32"
+PyQt5>=5.15,<5.16 ; python_version < "3.9" or sys_platform == "win32"
+
+# --- Optional: Pharma Fly GUI automation -----------------------------
+pywinauto>=0.6.8,<0.7 ; sys_platform == "win32"

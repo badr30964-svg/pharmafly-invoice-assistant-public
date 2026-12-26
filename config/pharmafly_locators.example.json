@@ -1,0 +1,59 @@
+{
+  "_comment": "Filled from the read-only control-tree capture of 2026-12-15 on the pharmacy PC. Offsets are measured inside the parent window, never as absolute screen positions, so moving the window does not break them. Empty means unknown, and the live driver refuses to run while anything it needs is empty.",
+  "main_window": {
+    "class_name": "ThunderRT6MDIForm",
+    "process": "PharmaFly"
+  },
+  "purchase_invoice_window": {
+    "class_name": "ThunderRT6FormDC",
+    "parent_class": "MDIClient",
+    "offset": [275, 380],
+    "size": [713, 556]
+  },
+  "items_grid": {
+    "class_name": "MSFlexGridWndClass",
+    "offset": [16, 184],
+    "size": [680, 181]
+  },
+  "cell_editor": {
+    "_comment": "one text box that moves to the focused cell; its rectangle is how a row and a column are recognised",
+    "class_name": "ThunderRT6TextBox",
+    "offset": [44, 224],
+    "size": [35, 15]
+  },
+  "grid_geometry": {
+    "_comment": "measured: the first row's editor sits 40 px below the grid top and rows are 16 px apart",
+    "header_height": 40,
+    "row_height": 16
+  },
+  "grid_columns": {
+    "_comment": "x ranges relative to the grid's left edge, as the editor was observed. Only three cells were visited; the third stop is تاريخ الصلاحية or بونص and is not named until it is seen.",
+    "item_cell": [28, 63],
+    "quantity_cell": [268, 296],
+    "third_stop": [527, 569]
+  },
+  "unassigned_textboxes": [
+    {
+      "_comment": "a text box inside the invoice form; identity not settled by the capture",
+      "class_name": "ThunderRT6TextBox",
+      "offset": [24, 67],
+      "size": [177, 28]
+    },
+    {
+      "_comment": "a text box inside the invoice form; identity not settled by the capture",
+      "class_name": "ThunderRT6TextBox",
+      "offset": [26, 122],
+      "size": [53, 28]
+    }
+  ],
+  "supplier_field": {},
+  "invoice_no_field": {},
+  "invoice_date_field": {},
+  "save_or_accept_button": {},
+  "keyboard": {
+    "_comment": "Record the real key sequence on the work PC, do not guess. Enter confirms the item choice; what moves the caret after it is still unrecorded.",
+    "open_purchase_invoice": "",
+    "next_field": "",
+    "next_row": ""
+  }
+}

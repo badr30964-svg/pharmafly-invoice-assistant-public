@@ -1,0 +1,7 @@
+# Everything needed to build and test the Windows package
+# (see packaging/pharmafly.spec and .github/workflows/build-windows.yml).
+-r requirements-dev.txt
+
+# PyInstaller 5.13.2 is the last line whose bootloader still runs on
+# Windows 7 SP1 with a Python 3.8 runtime; 6.x needs Windows 8 or newer.
+pyinstaller==5.13.2

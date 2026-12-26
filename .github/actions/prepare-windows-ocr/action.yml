@@ -1,0 +1,88 @@
+name: Prepare Windows OCR
+description: Bundle Tesseract 4.1 and verify both language models.
+runs:
+  using: composite
+  steps:
+    - name: Tesseract 4.1 and language data
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        # the same installer from two places, tried a few times each: this host
+        # drops connections in the middle of a download often enough that a build
+        # died twice on it, and nothing about the build is wrong when it does
+        $urls = @(
+          "https://digi.bib.uni-mannheim.de/tesseract/tesseract-ocr-w64-setup-v4.1.0.20190314.exe",
+          "https://github.com/UB-Mannheim/tesseract/releases/download/v4.1.0.20190314/tesseract-ocr-w64-setup-v4.1.0.20190314.exe"
+        )
+        foreach ($url in $urls) {
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile tess-setup.exe -MaximumRedirection 5
+              break
+            } catch {
+              Write-Host "download attempt $attempt from $url failed: $($_.Exception.Message)"
+              Remove-Item tess-setup.exe -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          if ((Test-Path tess-setup.exe) -and ((Get-Item tess-setup.exe).Length -gt 1000000)) { break }
+        }
+        if (-not (Test-Path tess-setup.exe) -or ((Get-Item tess-setup.exe).Length -le 1000000)) {
+          throw "could not download the Tesseract installer from any mirror"
+        }
+        Get-Item tess-setup.exe | Select-Object Name, Length
+
+        function Find-Tesseract {
+          $paths = @("C:\tess\tesseract.exe", "C:\Program Files\Tesseract-OCR\tesseract.exe",
+                     "C:\Program Files (x86)\Tesseract-OCR\tesseract.exe")
+          foreach ($p in $paths) { if (Test-Path $p) { return $p } }
+          $hit = Get-ChildItem -Path C:\tess -Recurse -Filter tesseract.exe -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+          if ($hit) { return $hit.FullName }
+          return $null
+        }
+
+        $exe = $null
+        # 1) NSIS silent install (the UB Mannheim builds are NSIS)
+        $p = Start-Process -FilePath ".\tess-setup.exe" -ArgumentList "/S","/D=C:\tess" -Wait -PassThru
+        Write-Host "nsis attempt exit code: $($p.ExitCode)"
+        for ($i = 0; $i -lt 12 -and -not $exe; $i++) { Start-Sleep -Seconds 5; $exe = Find-Tesseract }
+        # 2) Inno Setup silent install, in case the build changed installer
+        if (-not $exe) {
+          $p = Start-Process -FilePath ".\tess-setup.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/DIR=C:\tess" -Wait -PassThru
+          Write-Host "inno attempt exit code: $($p.ExitCode)"
+          for ($i = 0; $i -lt 6 -and -not $exe; $i++) { Start-Sleep -Seconds 5; $exe = Find-Tesseract }
+        }
+        # 3) last resort: unpack the installer without running it
+        if (-not $exe) {
+          $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          if (Test-Path $sevenZip) {
+            & $sevenZip x .\tess-setup.exe "-oC:\tess" -y | Select-Object -Last 5
+            $exe = Find-Tesseract
+          }
+        }
+        if (-not $exe) { throw "no tesseract.exe after three attempts" }
+        Write-Host "tesseract found: $exe"
+
+        $tessDir = Split-Path $exe
+        New-Item -ItemType Directory -Force -Path tesseract | Out-Null
+        New-Item -ItemType Directory -Force -Path tessdata | Out-Null
+        Copy-Item "$tessDir\*.exe" -Destination tesseract -Force
+        Copy-Item "$tessDir\*.dll" -Destination tesseract -Force
+        Copy-Item "$tessDir\tessdata\*.traineddata" -Destination tessdata -Force -ErrorAction SilentlyContinue
+        # deterministic language data, whatever the installer shipped
+        foreach ($lang in @("eng", "ara", "osd")) {
+          Invoke-WebRequest -Uri "https://github.com/tesseract-ocr/tessdata_fast/raw/main/$lang.traineddata" -OutFile "tessdata\$lang.traineddata"
+          $f = Get-Item "tessdata\$lang.traineddata"
+          Write-Host "$lang.traineddata: $($f.Length) bytes"
+          if ($f.Length -lt 200000) { throw "$lang.traineddata looks wrong: $($f.Length) bytes" }
+        }
+        Get-ChildItem tessdata | Select-Object Name, Length
+        & ".\tesseract\tesseract.exe" --version
+        & ".\tesseract\tesseract.exe" --list-langs --tessdata-dir ".\tessdata"
+
+    - name: Verify the packaged native engine loads both language models
+      shell: pwsh
+      run: |
+        $env:PYTHONPATH = "src"
+        python -c "from pathlib import Path; from pharmafly_assistant.ocr import tessdata; raise SystemExit(0 if tessdata.check(Path('tessdata'), Path('tesseract/tesseract.exe').resolve()) is None else 'Packaged Tesseract could not load both language models')"

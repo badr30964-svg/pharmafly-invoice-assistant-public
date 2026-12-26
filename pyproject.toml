@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pharmafly-invoice-assistant"
+version = "0.1.0"
+description = "Semi-automatic entry of paper pharmacy purchase invoices into Pharma Fly Pharmacy"
+requires-python = ">=3.8"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pharmafly_assistant = ["ocr/tessdata/*.traineddata", "ocr/tessdata/LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["src"]

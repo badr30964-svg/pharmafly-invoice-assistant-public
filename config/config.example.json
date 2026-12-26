@@ -1,0 +1,36 @@
+{
+  "ocr": {
+    "engine": "tesseract",
+    "languages": "ara+eng",
+    "paddle_lang": "ar",
+    "tesseract_psm": 6,
+    "tessdata_dir": "",
+    "upscale_target_px": 2400,
+    "denoise": true,
+    "deskew": true,
+    "auto_orient": true,
+    "fix_arabic_reversal": true,
+    "cell_level_numeric_ocr": true
+  },
+  "matching": {
+    "high_threshold": 0.90,
+    "medium_threshold": 0.65,
+    "min_margin": 0.06,
+    "barcode_trust": 0.99
+  },
+  "validation": {
+    "total_tolerance_abs": 1.0,
+    "total_tolerance_pct": 0.005,
+    "max_future_expiry_years": 6
+  },
+  "automation": {
+    "mode": "dry_run",
+    "locators_file": "config/pharmafly_locators.json",
+    "step_timeout_sec": 8,
+    "settle_ms": 350,
+    "verify_each_step": true
+  },
+  "paths": {
+    "data_root": "data/runtime"
+  }
+}

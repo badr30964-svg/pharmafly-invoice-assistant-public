@@ -40,12 +40,16 @@ data/samples/*.pdf
 screenshots/
 debug/
 *.traineddata
+# ...except the two the program ships with, so a clone runs out of the box
+!src/pharmafly_assistant/ocr/tessdata/ara.traineddata
+!src/pharmafly_assistant/ocr/tessdata/eng.traineddata
 
 # Packaging (Windows exe build inputs and outputs)
 dist/
 build/
 tesseract/
 tessdata/
+!src/pharmafly_assistant/ocr/tessdata/
 tess-setup.exe
 *.zip
 *.exe

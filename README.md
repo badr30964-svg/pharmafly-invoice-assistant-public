@@ -28,8 +28,11 @@ at the review screen; the person confirms each line.
 ## Prerequisites
 
 - **Python 3.8 or newer.** On Windows 7 the ceiling is 3.8.
-- **Tesseract OCR 4 or newer** with the Arabic and English language data
-  (`ara.traineddata`, `eng.traineddata`).
+- **Tesseract OCR 4 or newer.** The Arabic and English language data
+  (`ara.traineddata`, `eng.traineddata`) ships in
+  `src/pharmafly_assistant/ocr/tessdata/` under the Apache-2.0 licence in that
+  folder, so a clone reads Arabic and English out of the box; a system-wide
+  Tesseract install with its own `tessdata` works too.
 - **Windows** for the Pharma Fly automation part: it drives Pharma Fly's own
   controls through `pywinauto`. Reading invoices and the review window work on
   Linux and macOS too.
@@ -49,6 +52,9 @@ to `config/config.json` and set `ocr.tessdata_dir` to the folder holding
 `ara.traineddata` and `eng.traineddata`.
 
 ## Run
+
+Every command checks the licence first and refuses without one, so install the
+licence file (below) before the first run.
 
 ```bash
 python run_assistant.py engines              # which OCR engine and languages run here
